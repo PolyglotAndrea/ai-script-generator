@@ -2,6 +2,7 @@ import re
 from typing import List
 from datetime import datetime
 from anthropic import AsyncAnthropic
+from openai import AsyncOpenAI
 
 from config import settings
 from prompts import (
@@ -17,9 +18,41 @@ from models import (
     XiaohongshuGenerateResponse,
 )
 
+# Initialize AI client based on provider
 client = None
-if settings.anthropic_api_key and not settings.mock_ai_mode:
-    client = AsyncAnthropic(api_key=settings.anthropic_api_key)
+if not settings.mock_ai_mode and settings.active_api_key:
+    if settings.ai_provider == "openai":
+        client_kwargs = {"api_key": settings.active_api_key}
+        if settings.active_base_url:
+            client_kwargs["base_url"] = settings.active_base_url
+        client = AsyncOpenAI(**client_kwargs)
+    else:
+        client_kwargs = {"api_key": settings.active_api_key}
+        if settings.active_base_url:
+            client_kwargs["base_url"] = settings.active_base_url
+        client = AsyncAnthropic(**client_kwargs)
+
+
+async def _call_ai(prompt: str, temperature: float = None) -> str:
+    """Unified AI call supporting both Anthropic and OpenAI"""
+    temp = temperature if temperature is not None else settings.temperature
+
+    if settings.ai_provider == "openai":
+        response = await client.chat.completions.create(
+            model=settings.active_model,
+            max_tokens=settings.max_tokens,
+            temperature=temp,
+            messages=[{"role": "user", "content": prompt}],
+        )
+        return response.choices[0].message.content
+    else:
+        response = await client.messages.create(
+            model=settings.active_model,
+            max_tokens=settings.max_tokens,
+            temperature=temp,
+            messages=[{"role": "user", "content": prompt}],
+        )
+        return response.content[0].text
 
 
 # ---- Mock AI Responses for testing without API key ----
@@ -372,14 +405,7 @@ async def generate_script(request) -> ScriptGenerateResponse:
         tone=request.tone.value,
     )
 
-    response = await client.messages.create(
-        model=settings.model_name,
-        max_tokens=settings.max_tokens,
-        temperature=settings.temperature,
-        messages=[{"role": "user", "content": prompt}],
-    )
-
-    raw_text = response.content[0].text
+    raw_text = await _call_ai(prompt)
     versions = _parse_script_versions(raw_text, request.duration)
 
     from datetime import datetime
@@ -398,14 +424,7 @@ async def analyze_script(script_text: str) -> ScriptAnalyzeResponse:
 
     prompt = SCRIPT_ANALYSIS_PROMPT.format(script_text=script_text)
 
-    response = await client.messages.create(
-        model=settings.model_name,
-        max_tokens=settings.max_tokens,
-        temperature=0.3,
-        messages=[{"role": "user", "content": prompt}],
-    )
-
-    raw_text = response.content[0].text
+    raw_text = await _call_ai(prompt, temperature=0.3)
 
     # 简单解析返回的文本
     duration_estimate = "60秒"
@@ -497,14 +516,7 @@ async def generate_hot_topic_angles(hot_topic: str, product_name: str, selling_p
         target_audience=target_audience,
     )
 
-    response = await client.messages.create(
-        model=settings.model_name,
-        max_tokens=settings.max_tokens,
-        temperature=0.8,
-        messages=[{"role": "user", "content": prompt}],
-    )
-
-    raw_text = response.content[0].text
+    raw_text = await _call_ai(prompt)
 
     # 简单解析三个角度
     angles = []
@@ -663,14 +675,7 @@ async def generate_xiaohongshu(request) -> XiaohongshuGenerateResponse:
         style=request.style,
     )
 
-    response = await client.messages.create(
-        model=settings.model_name,
-        max_tokens=settings.max_tokens,
-        temperature=settings.temperature,
-        messages=[{"role": "user", "content": prompt}],
-    )
-
-    raw_text = response.content[0].text
+    raw_text = await _call_ai(prompt)
 
     # Simple parsing - in production, use structured output
     return _mock_generate_xiaohongshu(request)
